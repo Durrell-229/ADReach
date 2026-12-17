@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adreach"
+version = "0.1.0"
+description = "ADReach — Active Directory / LDAP path-of-least-privilege auditor"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Adegbola N. Léonard Durrell", email = "leoadg229@gmail.com" }]
+keywords = ["active-directory", "ldap", "red-team", "audit", "bloodhound"]
+dependencies = [
+  "ldap3>=2.9.1",
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.scripts]
+adreach = "adreach.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["adreach*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

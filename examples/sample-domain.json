@@ -1,0 +1,60 @@
+{
+  "base_dn": "DC=corp,DC=local",
+  "server": "ldaps://dc01.corp.local",
+  "objects": [
+    {
+      "dn": "CN=Alice,OU=Users,DC=corp,DC=local",
+      "kind": "user",
+      "name": "Alice",
+      "sam": "alice",
+      "sid": "S-1-5-21-1000-1001-1000",
+      "domain": "corp.local",
+      "member_of": ["CN=Helpdesk,OU=Groups,DC=corp,DC=local"],
+      "aces": [
+        {"trustee": "S-1-5-21-1000-1001-1000", "right": "FORCE_CHANGE_PASSWORD"}
+      ]
+    },
+    {
+      "dn": "CN=Helpdesk,OU=Groups,DC=corp,DC=local",
+      "kind": "group",
+      "name": "Helpdesk",
+      "sam": "Helpdesk",
+      "sid": "S-1-5-21-1000-1001-1001",
+      "domain": "corp.local",
+      "members": ["CN=Alice,OU=Users,DC=corp,DC=local"]
+    },
+    {
+      "dn": "CN=Domain Admins,CN=Users,DC=corp,DC=local",
+      "kind": "group",
+      "name": "Domain Admins",
+      "sam": "Domain Admins",
+      "sid": "S-1-5-21-1000-512",
+      "domain": "corp.local",
+      "admin_count": true,
+      "members": ["CN=Backup Admin,OU=Users,DC=corp,DC=local"]
+    },
+    {
+      "dn": "CN=Backup Admin,OU=Users,DC=corp,DC=local",
+      "kind": "user",
+      "name": "Backup Admin",
+      "sam": "backup-admin",
+      "sid": "S-1-5-21-1000-1002-1000",
+      "domain": "corp.local",
+      "admin_count": true,
+      "aces": [
+        {"trustee": "S-1-5-21-1000-1001-1001", "right": "GENERIC_ALL"}
+      ]
+    },
+    {
+      "dn": "CN=File Server,OU=Servers,DC=corp,DC=local",
+      "kind": "computer",
+      "name": "File Server",
+      "sam": "FS01$",
+      "sid": "S-1-5-21-1000-1003-1000",
+      "domain": "corp.local",
+      "aces": [
+        {"trustee": "S-1-5-21-1000-1001-1000", "right": "GENERIC_WRITE"}
+      ]
+    }
+  ]
+}
