@@ -11,10 +11,16 @@ log = logging.getLogger("adreach.collector")
 # Fixed ports per URL scheme — no free-form host/port injection from target data.
 _ALLOWED_PORTS = {389, 636, 3268, 3269}
 _ALLOWED_SCHEMES = {"ldap", "ldaps"}
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
-def parse_ldap_url(url: str) -> tuple[str, int, bool]:
-    """Return (host, port, use_ssl) and reject anything outside LDAP schemes."""
+def parse_ldap_url(url: str, allow_lab_port: bool = False) -> tuple[str, int, bool]:
+    """Return (host, port, use_ssl) and reject anything outside LDAP schemes.
+
+    ``allow_lab_port`` is reserved for the local lab test mode: loopback
+    servers may listen on a non-standard port (e.g. 1389). It never permits a
+    non-loopback host.
+    """
     if "://" not in url:
         url = "ldap://" + url
     parsed = urlparse(url)
@@ -24,7 +30,8 @@ def parse_ldap_url(url: str) -> tuple[str, int, bool]:
         raise ValueError("LDAP URL has no host")
     port = parsed.port or (636 if parsed.scheme == "ldaps" else 389)
     if port not in _ALLOWED_PORTS:
-        raise ValueError(f"LDAP port not allowed: {port}")
+        if not (allow_lab_port and parsed.hostname in _LOOPBACK_HOSTS):
+            raise ValueError(f"LDAP port not allowed: {port}")
     return parsed.hostname, port, parsed.scheme == "ldaps"
 
 
@@ -76,7 +83,11 @@ class LDAPCollector:
         except ImportError as exc:  # pragma: no cover - dependency check
             raise RuntimeError("ldap3 is required: pip install ldap3") from exc
 
-        host, port, use_ssl = parse_ldap_url(self.server_url)
+        import os
+
+        host, port, use_ssl = parse_ldap_url(
+            self.server_url, allow_lab_port=os.environ.get("ADREACH_LAB_MODE") == "1"
+        )
         server = ldap3.Server(host, port=port, use_ssl=use_ssl, get_info=ldap3.ALL)
         conn = ldap3.Connection(
             server,
@@ -170,7 +181,8 @@ class LDAPCollector:
         from .model import ADObject
 
         attrs = entry.entry_attributes_as_dict
-        dn = str(attrs.get("distinguishedName", [entry.entry_dn])[0])
+        dn_values = attrs.get("distinguishedName") or [entry.entry_dn]
+        dn = str(dn_values[0])
         classes = [c.lower() for c in _as_list(attrs.get("objectClass"))]
         if "group" in classes:
             kind = "group"
@@ -190,7 +202,7 @@ class LDAPCollector:
             kind=kind,
             name=_first(attrs, "name", "") or "",
             sam=_first(attrs, "sAMAccountName", "") or "",
-            sid=entry_sid(entry) if hasattr(entry, "entry_get_attributes_dict") else "",
+            sid=_first(attrs, "objectSid", "") or "",
             domain=domain_from_dn(dn),
             description=_first(attrs, "description", "") or "",
             enabled=True,
@@ -205,29 +217,36 @@ class LDAPCollector:
         return obj
 
     def _parse_aces(self, raw: Any) -> list[dict[str, Any]]:
-        """Best-effort parse of nTSecurityDescriptor into normalized ACEs."""
+        """Parse nTSecurityDescriptor bytes into normalized ACE dictionaries."""
+        from .security_descriptor import parse_security_descriptor
+
         if raw is None:
             return []
-        # ldap3 may return bytes or a parsed security descriptor object.
-        try:
-            from ldap3.utils.conv import escape_filter_chars  # noqa: F401
-        except Exception:
-            pass
-        out: list[dict[str, Any]] = []
-        # Keep raw metadata so downstream rules can be extended without re-querying.
         if isinstance(raw, (bytes, bytearray)):
-            out.append({"trustee": "", "right": "nTSecurityDescriptor", "raw_b64": base64.b64encode(raw).decode()})
+            raw = bytes(raw)
+        elif isinstance(raw, str):
+            raw = raw.encode("latin1", "ignore")
         elif isinstance(raw, dict):
-            for ace in raw.get("aces", []):
-                if isinstance(ace, dict):
-                    out.append(
-                        {
-                            "trustee": ace.get("trustee", ace.get("SID", "")),
-                            "right": ace.get("right", ace.get("access", "")),
-                            "object_type": ace.get("object_type", ""),
-                        }
-                    )
-        return out
+            return [
+                {
+                    "trustee": ace.get("trustee", ace.get("SID", "")),
+                    "right": ace.get("right", ace.get("access", "")),
+                    "object_type": ace.get("object_type", ""),
+                }
+                for ace in raw.get("aces", [])
+                if isinstance(ace, dict)
+            ]
+        try:
+            return parse_security_descriptor(raw)
+        except Exception as exc:  # keep raw fallback for non-standard DCs
+            log.warning("could not parse security descriptor: %s", exc)
+            return [
+                {
+                    "trustee": "",
+                    "right": "nTSecurityDescriptor",
+                    "raw_b64": base64.b64encode(raw).decode(),
+                }
+            ]
 
 
 def entry_sid(entry: Any) -> str:

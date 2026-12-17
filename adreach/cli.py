@@ -11,7 +11,9 @@ from typing import Any
 
 from . import __version__
 from .collector import LDAPCollector
+from .exploit import ExploitExecutor, ExploitPlanner
 from .graph import ADGraph
+from .ldap_session import LDAPSession
 from .report import format_human, format_json, format_markdown, find_paths
 
 BANNER = r"""
@@ -49,6 +51,27 @@ def build_parser() -> argparse.ArgumentParser:
     export = sub.add_parser("export", help="Export collected data as BloodHound-compatible JSON")
     export.add_argument("--input", "-i", required=True)
     export.add_argument("--output", "-o", required=True, help="Output .json file")
+
+    exploit = sub.add_parser(
+        "exploit",
+        help="Plan and (optionally) execute an escalation path (dry-run by default)",
+    )
+    exploit.add_argument("--input", "-i", required=True, help="Collected JSON file")
+    exploit.add_argument("--from", dest="source", required=True, help="Starting account/group")
+    exploit.add_argument("--to", dest="target", default=None, help="Target account/group")
+    exploit.add_argument("--max-depth", type=int, default=6)
+    exploit.add_argument("--server", default=None, help="LDAP URL (needed to execute)")
+    exploit.add_argument("--base-dn", default=None, help="Authorized base DN (scope guard)")
+    exploit.add_argument("--username", default=None, help="Bind account")
+    exploit.add_argument("--password", default=None, help="Bind password (or ADREACH_PASSWORD env)")
+    exploit.add_argument("--new-password", default=None, help="Target password for ForceChangePassword")
+    exploit.add_argument("--spn", default=None, help="SPN to set for GenericWrite/GenericAll actions")
+    exploit.add_argument("--confirm", action="store_true", help="Authorize the planned actions")
+    exploit.add_argument("--run", action="store_true", help="Actually execute against the domain")
+    exploit.add_argument("--operator", default="unknown", help="Operator name for the audit log")
+    exploit.add_argument("--format", "-f", choices=["human", "json"], default="human")
+    exploit.add_argument("--output", "-o", default=None, help="Write exploit report JSON")
+    exploit.add_argument("--audit-log", default=None, help="Write audit trail JSON")
 
     return parser
 
@@ -97,6 +120,77 @@ def _export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _exploit(args: argparse.Namespace) -> int:
+    graph = _load_graph(args.input)
+    base_dn = args.base_dn
+    if not base_dn:
+        data = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        base_dn = data.get("base_dn", "")
+    found = find_paths(graph, args.source, args.target, args.max_depth)
+    if not found:
+        print(f"No reachable path from {args.source}. Nothing to exploit.")
+        return 1
+    planner = ExploitPlanner(graph, base_dn=base_dn)
+    actions = planner.plan(found[0])
+
+    results = []
+    executor = None
+    if args.run and args.confirm:
+        if not (args.server and args.username and (args.password or os.environ.get("ADREACH_PASSWORD"))):
+            print(
+                "error: --run --confirm requires --server, --username and a password "
+                "(--password or ADREACH_PASSWORD)",
+                file=sys.stderr,
+            )
+            return 2
+        password = args.password or os.environ.get("ADREACH_PASSWORD")
+        session = LDAPSession(
+            args.server,
+            base_dn,
+            args.username,
+            password,
+            allow_writes=True,
+        ).connect()
+        try:
+            executor = ExploitExecutor(
+                session, base_dn=base_dn, confirm=True, operator=args.operator, run=True
+            )
+            results = executor.execute_plan(actions, password=password, spn=args.spn)
+        finally:
+            session.close()
+    else:
+        executor = ExploitExecutor(
+            LDAPSession(args.server or "ldap://dry-run", base_dn, args.username or "", ""),
+            base_dn=base_dn,
+            confirm=False,
+            operator=args.operator,
+            run=False,
+        )
+        results = executor.execute_plan(actions, password=args.new_password, spn=args.spn)
+
+    if args.audit_log and executor is not None:
+        Path(args.audit_log).write_text(
+            json.dumps(executor.audit, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+
+    if args.format == "json" or args.output:
+        payload = [r.action.to_dict() | {"executed": r.executed, "success": r.success, "output": r.output}
+                   for r in results]
+        rendered = json.dumps(payload, indent=2, ensure_ascii=False)
+    else:
+        lines = []
+        for result in results:
+            state = "OK" if result.success else ("SKIP" if not result.executed else "FAIL")
+            lines.append(f"[{state}] {result.action.action}: {result.output}")
+        rendered = "\n".join(lines)
+    if args.output:
+        Path(args.output).write_text(rendered, encoding="utf-8")
+        print(f"Wrote exploit report → {args.output}")
+    else:
+        print(rendered)
+    return 0 if all(r.success or not r.executed for r in results) else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     parser = build_parser()
@@ -107,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
         return _paths(args)
     if args.command == "export":
         return _export(args)
+    if args.command == "exploit":
+        return _exploit(args)
     parser.print_help()
     return 1
 

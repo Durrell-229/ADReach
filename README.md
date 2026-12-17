@@ -94,6 +94,47 @@ adreach/
 pytest
 ```
 
+## Module d'exploitation (encadré)
+
+Le module `exploit` transforme un chemin calculé en actions concrètes. Il est conçu pour un usage en mission autorisée, avec plusieurs garde-fous :
+
+```bash
+# 1) Planification uniquement (dry-run, aucune écriture LDAP)
+adreach exploit --input corp-data.json --from alice --base-dn "DC=corp,DC=local"
+
+# 2) Exécution confirmée et scopée
+export ADREACH_PASSWORD='MotDePasseAdminCollecte'
+adreach exploit --input corp-data.json --from alice \
+  --server ldaps://dc01.corp.local \
+  --base-dn "DC=corp,DC=local" \
+  --username "audit@corp.local" \
+  --new-password 'NouveauMotDePasse!2026' \
+  --confirm --run --operator "audit-2026-01" \
+  --audit-log audit-exploit.json
+```
+
+Garde-fous :
+
+- **dry-run par défaut** : sans `--confirm --run`, seules les actions planifiées sont affichées ;
+- **scope guard** : la source, chaque objet intermédiaire et la cible doivent être dans le `--base-dn` autorisé ;
+- **write guard** : la session LDAP est ouverte en lecture seule sauf explicite `--confirm --run` ;
+- **validation des entrées** : mots de passe, SPN et DNs filtrés avant construction des requêtes LDAP ;
+- **journal d'audit** : chaque tentative est enregistrée (horodatage, opérateur, action, résultat).
+
+Actions prises en charge : appartenance de groupe, `ForceChangePassword` (reset de mot de passe), `GenericWrite` / `GenericAll` (SPN ou reset de mot de passe sur utilisateur), lecture d'attributs. Les actions `WriteDACL`, `WriteOwner` et délégation Kerberos sont volontairement documentées mais non exécutées automatiquement dans ce mode sûr : elles nécessitent une validation manuelle et des outils dédiés.
+
+## Lab de test
+
+Un serveur LDAP de laboratoire en Python pur (`lab/samba_ad_standalone.py`) reproduit un mini-domaine AD avec ACL pour tester toute la chaîne sans DC réel :
+
+```bash
+bash lab/run_lab_test.sh
+```
+
+Le script démarre le serveur sur `127.0.0.1:1389`, lance les tests unitaires et d'intégration, puis exécute `collect`, `paths`, `exploit` en dry-run et `exploit --confirm --run` avec journal d'audit.
+
+Script complémentaire (optionnel) pour un vrai Samba AD dans Docker : `lab/lab_setup.sh`.
+
 ## Règles d'usage
 
 ADReach est destiné **exclusivement** aux audits disposant d'une autorisation écrite préalable (périmètre, dates, comptes de collecte fournis par le client). L'outil est en lecture seule et ne modifie ni les ACL ni les objets du domaine.
