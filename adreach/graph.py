@@ -210,6 +210,8 @@ class ADGraph:
             for target_dn in obj.allows_to_delegate_to:
                 target = self.resolve(target_dn)
                 if not target:
+                    target = self._resolve_delegation_spn(target_dn)
+                if not target:
                     continue
                 self._add_edge(
                     Edge(
@@ -235,6 +237,21 @@ class ADGraph:
                         f"{self.objects[target].label()} is delegated to {obj.label()}.",
                     )
                 )
+
+    def _resolve_delegation_spn(self, spn: str) -> str | None:
+        """Resolve an SPN such as ``cifs/dc01.lab.local`` to an object DN."""
+        value = spn.strip().lower()
+        for obj in self.objects.values():
+            for candidate in obj.service_principal_names:
+                if candidate.strip().lower() == value:
+                    return obj.dn
+        host = value.split("/", 1)[1].split(":", 1)[0] if "/" in value else value
+        short = host.split(".", 1)[0]
+        for obj in self.objects.values():
+            for field in (obj.sam.lower().rstrip("$"), obj.name.lower()):
+                if field and field == short:
+                    return obj.dn
+        return None
 
     def _find_object_by_identifier(self, identifier: str) -> ADObject | None:
         needle = identifier.lower().strip()

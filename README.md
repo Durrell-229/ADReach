@@ -121,7 +121,24 @@ Garde-fous :
 - **validation des entrées** : mots de passe, SPN et DNs filtrés avant construction des requêtes LDAP ;
 - **journal d'audit** : chaque tentative est enregistrée (horodatage, opérateur, action, résultat).
 
-Actions prises en charge : appartenance de groupe, `ForceChangePassword` (reset de mot de passe), `GenericWrite` / `GenericAll` (SPN ou reset de mot de passe sur utilisateur), lecture d'attributs. Les actions `WriteDACL`, `WriteOwner` et délégation Kerberos sont volontairement documentées mais non exécutées automatiquement dans ce mode sûr : elles nécessitent une validation manuelle et des outils dédiés.
+Actions prises en charge :
+
+- appartenance de groupe ;
+- `ForceChangePassword` (reset de mot de passe) ;
+- `GenericWrite` / `GenericAll` (SPN ou reset de mot de passe sur utilisateur) ;
+- `WriteOwner` : prise de propriété de la cible (reconstruction du `nTSecurityDescriptor` avec le SID de l'opérateur, `--actor-sid` requis) ;
+- `WriteDACL` : ajout d'une ACE sur la cible (propriété prise au préalable si nécessaire, droit configurable via `--right`, défaut `GENERIC_ALL`) ;
+- lecture d'attributs ;
+- délégation Kerberos : **plan généré** (`--delegation-target <spn>`) avec la commande `impacket-getST` exacte à exécuter manuellement — aucun ticket n'est demandé par ADReach.
+
+Les modifications d'ACL (`WriteOwner` / `WriteDACL`) sauvegardent le descripteur original dans `executor.backups` et sont journalisées dans l'audit. Exemple :
+
+```bash
+adreach exploit --input corp-data.json --from reader --base-dn "DC=corp,DC=local" \
+  --server ldaps://dc01.corp.local --username "reader@corp.local" \
+  --actor-sid "S-1-5-21-...-1105" --right GENERIC_ALL \
+  --confirm --run --operator "audit-2026-01" --audit-log audit-exploit.json
+```
 
 ## Lab de test
 

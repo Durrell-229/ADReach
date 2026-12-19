@@ -81,7 +81,7 @@ def tlv_str(tag: int, value: str | bytes) -> bytes:
 @dataclass
 class Entry:
     dn: str
-    attrs: dict[str, list[str]] = field(default_factory=dict)
+    attrs: dict[str, list[Any]] = field(default_factory=dict)
 
     def has_class(self, value: str) -> bool:
         return any(v.lower() == value.lower() for v in self.attrs.get("objectClass", []))
@@ -93,7 +93,14 @@ class Directory:
         self.base_dn = ""
 
     def add(self, dn: str, attrs: dict[str, Any]) -> None:
-        norm = {k: [v] if isinstance(v, str) else list(v) for k, v in attrs.items()}
+        norm: dict[str, list[Any]] = {}
+        for k, v in attrs.items():
+            if isinstance(v, (bytes, bytearray)):
+                norm[k] = [bytes(v)]
+            elif isinstance(v, str):
+                norm[k] = [v]
+            else:
+                norm[k] = [bytes(x) if isinstance(x, (bytes, bytearray)) else x for x in v]
         self.entries[dn.lower()] = Entry(dn, norm)
 
     def get(self, dn: str) -> Entry | None:
@@ -233,9 +240,57 @@ def build_lab_directory() -> Directory:
                 "cn": [cn],
                 "name": [cn],
                 "sAMAccountName": [cn],
+                "objectSid": [
+                    "S-1-5-21-1000-1001-3000" if cn == "admin" else "S-1-5-21-1000-1001-3001"
+                ],
                 "userPassword": [hashlib.sha256(pw.encode()).hexdigest()],
             },
         )
+    # Extra ACL targets for WriteOwner / WriteDACL tests.
+    d.add(
+        "CN=svc-delegate,CN=Users,DC=lab,DC=local",
+        {
+            "objectClass": ["user", "top"],
+            "cn": ["svc-delegate"],
+            "name": ["svc-delegate"],
+            "sAMAccountName": ["svc-delegate"],
+            "userPrincipalName": ["svc-delegate@lab.local"],
+            "objectSid": ["S-1-5-21-1000-1001-4000"],
+            "adminCount": ["0"],
+            "userAccountControl": ["512"],
+            "distinguishedName": ["CN=svc-delegate,CN=Users,DC=lab,DC=local"],
+            "msDS-AllowedToDelegateTo": ["cifs/dc01.lab.local"],
+            "nTSecurityDescriptor": [_security_descriptor("S-1-5-21-1000-1001-3001", 0x00080000)],
+        },
+    )
+    d.add(
+        "CN=svc-target,CN=Users,DC=lab,DC=local",
+        {
+            "objectClass": ["user", "top"],
+            "cn": ["svc-target"],
+            "name": ["svc-target"],
+            "sAMAccountName": ["svc-target"],
+            "objectSid": ["S-1-5-21-1000-1001-4001"],
+            "userAccountControl": ["512"],
+            "distinguishedName": ["CN=svc-target,CN=Users,DC=lab,DC=local"],
+            "nTSecurityDescriptor": [_security_descriptor("S-1-5-21-1000-1001-3001", 0x00040000)],
+        },
+    )
+    # Delegation edge target: delegate to Helpdesk group (resolvable in graph).
+    d.add(
+        "CN=dc01,OU=Domain Controllers,DC=lab,DC=local",
+        {
+            "objectClass": ["computer", "top"],
+            "cn": ["dc01"],
+            "name": ["dc01"],
+            "sAMAccountName": ["dc01$"],
+            "userPrincipalName": ["dc01@lab.local"],
+            "objectSid": ["S-1-5-21-1000-1001-5000"],
+            "servicePrincipalName": ["HOST/dc01.lab.local"],
+            "userAccountControl": ["4096"],
+            "distinguishedName": ["CN=dc01,OU=Domain Controllers,DC=lab,DC=local"],
+        },
+    )
     return d
 
 
@@ -405,7 +460,11 @@ class FakeLDAPServer:
                     for entry in entries:
                         attr_vals = b""
                         for name, vals in entry.attrs.items():
-                            attr_vals += tlv(0x30, tlv_str(0x04, name) + tlv(0x31, b"".join(tlv_str(0x04, v) for v in vals)))
+                            encoded = b"".join(
+                                tlv(0x04, v) if isinstance(v, (bytes, bytearray)) else tlv_str(0x04, v)
+                                for v in vals
+                            )
+                            attr_vals += tlv(0x30, tlv_str(0x04, name) + tlv(0x31, encoded))
                         entries_blob = tlv_str(0x04, entry.dn) + tlv(0x30, attr_vals)
                         conn.sendall(tlv(0x30, tlv_int(0x02, message_id) + tlv(0x64, entries_blob)))
                     conn.sendall(_result(message_id, 0))
@@ -436,14 +495,29 @@ class FakeLDAPServer:
                         values = []
                         while vals_reader.pos < len(vals_reader.data):
                             _, v = vals_reader.read_element()
-                            values.append(v.decode())
+                            values.append(v)
+                        lower_attr = attr.lower()
+                        is_binary = lower_attr in {
+                            "ntsecuritydescriptor",
+                            "msds-allowedtoactonbehalfofotheridentity",
+                        }
+                        if is_binary:
+                            # Binary values: keep raw bytes, replace as-is.
+                            if op == 2:
+                                entry.attrs[attr] = list(values)
+                            elif op == 0:
+                                entry.attrs.setdefault(attr, []).extend(values)
+                            elif op == 1:
+                                entry.attrs[attr] = []
+                            continue
+                        decoded = [v.decode("utf-8", "replace") for v in values]
                         current = entry.attrs.setdefault(attr, [])
                         if op == 0:  # add
-                            current.extend(values)
+                            current.extend(decoded)
                         elif op == 1:  # delete
-                            entry.attrs[attr] = [v for v in current if v not in values]
+                            entry.attrs[attr] = [v for v in current if v not in decoded]
                         elif op == 2:  # replace
-                            entry.attrs[attr] = values
+                            entry.attrs[attr] = decoded
                         elif op == 3:  # increment (not used by ADReach)
                             changed = False
                     conn.sendall(_result(message_id, 0 if changed else 1))

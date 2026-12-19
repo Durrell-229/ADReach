@@ -63,16 +63,87 @@ def test_lab_exploit_dry_run_then_confirm(monkeypatch):
     # Dry-run first: no mutation must be attempted.
     session = LDAPSession(LAB_SERVER, LAB_BASE_DN, LAB_USER, LAB_PASSWORD, allow_writes=True).connect()
     try:
-        dry = ExploitExecutor(session, base_dn=LAB_BASE_DN, operator="lab-test")
+        dry = ExploitExecutor(
+            session, base_dn=LAB_BASE_DN, operator="lab-test", actor_sid="S-1-5-21-1000-1001-3000"
+        )
         results = dry.execute_plan(actions)
         assert all(not r.executed for r in results)
 
         # Confirmed run within scope.
         executor = ExploitExecutor(
-            session, base_dn=LAB_BASE_DN, confirm=True, run=True, operator="lab-test"
+            session, base_dn=LAB_BASE_DN, confirm=True, run=True, operator="lab-test",
+            actor_sid="S-1-5-21-1000-1001-3000",
         )
-        results = executor.execute_plan(actions)
+        results = executor.execute_plan(actions, password="LabReset!2026")
         assert executor.audit
         assert any(r.executed for r in results)
+    finally:
+        session.close()
+
+
+def test_lab_write_owner_and_write_dacl():
+    data = _collect()
+    graph = ADGraph(data["objects"])
+    assert graph.resolve("svc-delegate") and graph.resolve("svc-target")
+
+    session = LDAPSession(LAB_SERVER, LAB_BASE_DN, LAB_USER, LAB_PASSWORD, allow_writes=True).connect()
+    try:
+        executor = ExploitExecutor(
+            session,
+            base_dn=LAB_BASE_DN,
+            confirm=True,
+            run=True,
+            operator="lab-test",
+            actor_sid="S-1-5-21-1000-1001-3000",
+        )
+        planner = ExploitPlanner(graph, base_dn=LAB_BASE_DN)
+        # WriteOwner on svc-delegate (reader has WriteOwner there)
+        owner_edge = next(
+            (e for e in graph.edges_from("reader") if e.label == "WriteOwner" and "svc-delegate" in e.target),
+            None,
+        )
+        assert owner_edge is not None, "lab ACL for WriteOwner missing"
+        owner_action = planner.action_for_edge(owner_edge)
+        result = executor.execute(owner_action)
+        assert result.executed and result.success, result.output
+        raw = session.read_security_descriptor(owner_edge.target)
+        from adreach.security_descriptor import parse_security_descriptor_owner
+
+        assert parse_security_descriptor_owner(raw) == "S-1-5-21-1000-1001-3000"
+
+        # WriteDACL on svc-target (reader has WriteDACL there)
+        dacl_edge = next(
+            (e for e in graph.edges_from("reader") if e.label == "WriteDACL" and "svc-target" in e.target),
+            None,
+        )
+        assert dacl_edge is not None, "lab ACL for WriteDACL missing"
+        dacl_action = planner.action_for_edge(dacl_edge)
+        result = executor.execute(dacl_action)
+        assert result.executed and result.success, result.output
+        raw_after = session.read_security_descriptor(dacl_edge.target)
+        from adreach.security_descriptor import parse_security_descriptor
+
+        aces = parse_security_descriptor(raw_after)
+        assert any(ace["trustee"] == "S-1-5-21-1000-1001-3000" for ace in aces)
+    finally:
+        session.close()
+
+
+def test_lab_delegation_plan():
+    data = _collect()
+    graph = ADGraph(data["objects"])
+    planner = ExploitPlanner(graph, base_dn=LAB_BASE_DN)
+    edge = next((e for e in graph.edges_from("svc-delegate") if e.label == "AllowedToDelegateTo"), None)
+    assert edge is not None, "lab delegation edge missing"
+    action = planner.action_for_edge(edge)
+
+    session = LDAPSession(LAB_SERVER, LAB_BASE_DN, LAB_USER, LAB_PASSWORD, allow_writes=True).connect()
+    try:
+        executor = ExploitExecutor(session, base_dn=LAB_BASE_DN, confirm=True, run=True, operator="lab-test")
+        result = executor.execute(action, delegation_target="cifs/dc01.lab.local")
+        # Kerberos ticket creation is intentionally manual: plan is emitted, not executed.
+        assert not result.executed
+        assert "impacket-getST" in result.output
+        assert "cifs/dc01.lab.local" in result.output
     finally:
         session.close()

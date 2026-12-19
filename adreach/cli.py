@@ -66,6 +66,13 @@ def build_parser() -> argparse.ArgumentParser:
     exploit.add_argument("--password", default=None, help="Bind password (or ADREACH_PASSWORD env)")
     exploit.add_argument("--new-password", default=None, help="Target password for ForceChangePassword")
     exploit.add_argument("--spn", default=None, help="SPN to set for GenericWrite/GenericAll actions")
+    exploit.add_argument("--actor-sid", default=None, help="SID of the acting account (required for WriteDACL/WriteOwner)")
+    exploit.add_argument("--right", default="GENERIC_ALL", help="Right granted by WriteDACL (default: GENERIC_ALL)")
+    exploit.add_argument(
+        "--delegation-target",
+        default=None,
+        help="Target SPN for delegation, e.g. cifs/dc01.corp.local (Kerberos plan)",
+    )
     exploit.add_argument("--confirm", action="store_true", help="Authorize the planned actions")
     exploit.add_argument("--run", action="store_true", help="Actually execute against the domain")
     exploit.add_argument("--operator", default="unknown", help="Operator name for the audit log")
@@ -127,6 +134,14 @@ def _exploit(args: argparse.Namespace) -> int:
         data = json.loads(Path(args.input).read_text(encoding="utf-8"))
         base_dn = data.get("base_dn", "")
     found = find_paths(graph, args.source, args.target, args.max_depth)
+    if not found and args.delegation_target:
+        # Delegation plans do not require a high-value target path: look for a
+        # delegation edge from the source directly.
+        from .report import find_paths as _find
+
+        source_dn = graph.resolve(args.source)
+        delegate_edges = [e for e in graph.edges_from(source_dn or args.source) if e.label == "AllowedToDelegateTo"]
+        found = [[e] for e in delegate_edges]
     if not found:
         print(f"No reachable path from {args.source}. Nothing to exploit.")
         return 1
@@ -135,7 +150,24 @@ def _exploit(args: argparse.Namespace) -> int:
 
     results = []
     executor = None
-    if args.run and args.confirm:
+    # A delegation action is a Kerberos plan and never writes to LDAP, so it
+    # does not need an LDAP session even when --confirm --run is passed.
+    needs_ldap = any(not (a.action == "delegation") for a in actions)
+    if args.run and args.confirm and not needs_ldap:
+        executor = ExploitExecutor(
+            LDAPSession(args.server or "ldap://dry-run", base_dn, args.username or "", ""),
+            base_dn=base_dn,
+            confirm=False,
+            operator=args.operator,
+            run=False,
+        )
+        results = executor.execute_plan(
+            actions,
+            password=args.new_password,
+            spn=args.spn,
+            delegation_target=args.delegation_target,
+        )
+    elif args.run and args.confirm:
         if not (args.server and args.username and (args.password or os.environ.get("ADREACH_PASSWORD"))):
             print(
                 "error: --run --confirm requires --server, --username and a password "
@@ -153,9 +185,15 @@ def _exploit(args: argparse.Namespace) -> int:
         ).connect()
         try:
             executor = ExploitExecutor(
-                session, base_dn=base_dn, confirm=True, operator=args.operator, run=True
+                session, base_dn=base_dn, confirm=True, operator=args.operator, run=True,
+                actor_sid=args.actor_sid or "", actor_name=args.username or "",
             )
-            results = executor.execute_plan(actions, password=password, spn=args.spn)
+            results = executor.execute_plan(
+                actions,
+                password=args.new_password,
+                spn=args.spn,
+                delegation_target=args.delegation_target,
+            )
         finally:
             session.close()
     else:
@@ -166,7 +204,12 @@ def _exploit(args: argparse.Namespace) -> int:
             operator=args.operator,
             run=False,
         )
-        results = executor.execute_plan(actions, password=args.new_password, spn=args.spn)
+        results = executor.execute_plan(
+            actions,
+            password=args.new_password,
+            spn=args.spn,
+            delegation_target=args.delegation_target,
+        )
 
     if args.audit_log and executor is not None:
         Path(args.audit_log).write_text(

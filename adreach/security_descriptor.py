@@ -124,6 +124,19 @@ def _mask_to_rights(mask: int, object_type: str = "", inherited_type: str = "") 
     return rights
 
 
+def parse_security_descriptor_owner(raw: bytes) -> str:
+    """Return the owner SID of a self-relative security descriptor."""
+    if not raw or len(raw) < 20 or raw[0] != 1:
+        return ""
+    offset_owner = int.from_bytes(raw[4:8], "little")
+    if not offset_owner or offset_owner >= len(raw):
+        return ""
+    size = _sid_length(raw[offset_owner:])
+    if not size:
+        return ""
+    return sid_to_str(raw[offset_owner:offset_owner + size])
+
+
 def parse_security_descriptor(raw: bytes) -> list[dict[str, Any]]:
     """Parse a binary self-relative security descriptor into ACE dictionaries.
 
@@ -205,3 +218,249 @@ def _sid_length(data: bytes) -> int:
         return 0
     count = data[1]
     return 8 + 4 * count
+
+
+# --- encoding helpers for authorized WriteDACL / WriteOwner actions --------
+
+def str_to_sid(sid_str: str) -> bytes:
+    """Encode ``S-1-5-21-...`` into a binary SID structure."""
+    if not sid_str or not sid_str.upper().startswith("S-"):
+        raise ValueError(f"invalid SID: {sid_str!r}")
+    numbers = [int(x) for x in sid_str[2:].split("-")]
+    if len(numbers) < 2:
+        raise ValueError(f"invalid SID: {sid_str!r}")
+    revision = numbers[0]
+    authority = numbers[1]
+    subauthorities = numbers[2:]
+    if not 0 <= revision <= 255 or not 0 <= authority <= 2 ** 48 - 1:
+        raise ValueError(f"invalid SID: {sid_str!r}")
+    if len(subauthorities) > 15:
+        raise ValueError(f"invalid SID: {sid_str!r}")
+    for sub in subauthorities:
+        if not 0 <= sub <= 2 ** 32 - 1:
+            raise ValueError(f"invalid SID: {sid_str!r}")
+    return bytes([revision, len(subauthorities)]) + authority.to_bytes(6, "big") + b"".join(
+        s.to_bytes(4, "little") for s in subauthorities
+    )
+
+
+def _encode_sid(sid_str: str) -> bytes:
+    return str_to_sid(sid_str)
+
+
+def _encode_guid(guid: str) -> bytes:
+    """Encode ``xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`` into mixed-endian GUID bytes."""
+    parts = guid.strip().split("-")
+    if len(parts) != 5:
+        raise ValueError(f"invalid GUID: {guid!r}")
+    d1 = int(parts[0], 16).to_bytes(4, "little")
+    d2 = int(parts[1], 16).to_bytes(2, "little")
+    d3 = int(parts[2], 16).to_bytes(2, "little")
+    d4 = bytes.fromhex(parts[3])
+    d5 = bytes.fromhex(parts[4])
+    if len(d4) != 2 or len(d5) != 6:
+        raise ValueError(f"invalid GUID: {guid!r}")
+    return d1 + d2 + d3 + d4 + d5
+
+
+# Access mask by normalized right label (used to build ACEs).
+RIGHT_MASKS: dict[str, int] = {
+    "ALL": 0x10000000,
+    "GENERIC_ALL": 0x10000000,
+    "GENERIC_WRITE": 0x40000000,
+    "GENERIC_READ": 0x80000000,
+    "GENERIC_EXECUTE": 0x20000000,
+    "WRITE_DACL": 0x00040000,
+    "WRITE_OWNER": 0x00080000,
+    "WRITE_PROPERTY": 0x00000020,
+    "READ_PROPERTY": 0x00000010,
+    "CONTROL_ACCESS": 0x00000100,
+    "DELETE": 0x00010000,
+    "READ_CONTROL": 0x00020000,
+    "CREATE_CHILD": 0x00000001,
+    "DELETE_CHILD": 0x00000002,
+    "LIST_CHILDREN": 0x00000004,
+}
+
+EXTENDED_RIGHT_GUIDS: dict[str, str] = {
+    "FORCE_CHANGE_PASSWORD": "00299570-246d-11d0-a768-00aa006e0529",
+    "USER_FORCE_PASSWORD": "ab721a53-1e2f-11d0-9819-00aa0040529b",
+}
+
+
+def mask_for_rights(right: str) -> int:
+    """Convert a right label (e.g. ``GENERIC_ALL``) to an access mask."""
+    normalized = right.upper().replace("-", "_").strip()
+    if normalized in RIGHT_MASKS:
+        return RIGHT_MASKS[normalized]
+    total = 0
+    for token in normalized.replace(",", " ").split():
+        if token in RIGHT_MASKS:
+            total |= RIGHT_MASKS[token]
+        elif token in EXTENDED_RIGHT_GUIDS:
+            total |= 0x00000100 | 0x00000020
+        else:
+            raise ValueError(f"unknown right: {right!r}")
+    if not total:
+        raise ValueError(f"empty right: {right!r}")
+    return total
+
+
+def build_ace(trustee_sid: str, mask: int, *, ace_type: int = 0,
+              object_type: str = "", flags: int = 0) -> bytes:
+    """Build a single ACE (ACCESS_ALLOWED_ACE or object ACE)."""
+    sid_bytes = _encode_sid(trustee_sid)
+    if object_type:
+        guid = _encode_guid(object_type)
+        body = mask.to_bytes(4, "little") + sid_bytes + guid
+        ace_header = bytes([5, flags | 0x0001])
+    else:
+        body = mask.to_bytes(4, "little") + sid_bytes
+        ace_header = bytes([ace_type, flags])
+    size = 4 + len(body)
+    return ace_header + size.to_bytes(2, "little") + body
+
+
+def build_security_descriptor(
+    *,
+    dacl_aces: list[bytes] | None = None,
+    owner_sid: str = "",
+    group_sid: str = "",
+    control: int = 0x8004,
+) -> bytes:
+    """Build a self-relative security descriptor with optional DACL/owner.
+
+    ``control`` defaults to ``SE_SELF_RELATIVE | SE_DACL_PRESENT`` (0x8004).
+    Pass ``control=0x8002`` when only an owner is being set (no DACL).
+    """
+    dacl, owner, group = b"", b"", b""
+    if dacl_aces is not None:
+        ace_bytes = b"".join(dacl_aces)
+        dacl = bytes([2, 0]) + (8 + len(ace_bytes)).to_bytes(2, "little") + len(dacl_aces).to_bytes(4, "little") + ace_bytes
+    if owner_sid:
+        owner = _encode_sid(owner_sid)
+    if group_sid:
+        group = _encode_sid(group_sid)
+
+    # Layout: header (20 bytes), then optional SACL (none), DACL, group, owner.
+    offset = 20
+    offsets: dict[str, int] = {}
+    for name, blob in (("Dacl", dacl), ("GroupSid", group), ("OwnerSid", owner)):
+        if blob:
+            offsets[name] = offset
+            offset += len(blob)
+    header = (
+        bytes([1, 0])
+        + control.to_bytes(2, "little")
+        + offsets.get("OwnerSid", 0).to_bytes(4, "little")
+        + offsets.get("GroupSid", 0).to_bytes(4, "little")
+        + (0).to_bytes(4, "little")  # OffsetSacl
+        + offsets.get("Dacl", 0).to_bytes(4, "little")
+    )
+    return header + dacl + group + owner
+
+
+def with_added_ace(
+    original: bytes,
+    trustee_sid: str,
+    mask: int,
+    *,
+    object_type: str = "",
+    keep_owner: bool = True,
+) -> bytes:
+    """Return a rebuilt self-relative security descriptor with an added allow ACE.
+
+    The original DACL's existing ACEs are preserved byte-for-byte; the new ACE
+    is appended to the DACL. Ownership and group SID are preserved when present.
+    """
+    if not original or len(original) < 20:
+        raise ValueError("original security descriptor is missing or malformed")
+    if original[0] != 1:
+        raise ValueError(f"unsupported security descriptor revision: {original[0]}")
+    control = int.from_bytes(original[2:4], "little")
+    offset_owner = int.from_bytes(original[4:8], "little")
+    offset_group = int.from_bytes(original[8:12], "little")
+    offset_dacl = int.from_bytes(original[16:20], "little")
+
+    owner_sid = ""
+    group_sid = ""
+    if keep_owner and offset_owner and offset_owner < len(original):
+        size = _sid_length(original[offset_owner:])
+        if size:
+            owner_sid = sid_to_str(original[offset_owner:offset_owner + size])
+    if keep_owner and offset_group and offset_group < len(original):
+        size = _sid_length(original[offset_group:])
+        if size:
+            group_sid = sid_to_str(original[offset_group:offset_group + size])
+
+    existing_aces = b""
+    if offset_dacl and offset_dacl < len(original):
+        acl_rev = original[offset_dacl]
+        if acl_rev not in (2, 4):
+            raise ValueError(f"unsupported ACL revision: {acl_rev}")
+        ace_count = int.from_bytes(original[offset_dacl + 4:offset_dacl + 8], "little")
+        pos = offset_dacl + 8
+        for _ in range(ace_count):
+            if pos + 4 > len(original):
+                break
+            ace_size = int.from_bytes(original[pos + 2:pos + 4], "little")
+            if ace_size < 8 or pos + ace_size > len(original):
+                break
+            existing_aces += original[pos:pos + ace_size]
+            pos += ace_size
+
+    new_ace = build_ace(trustee_sid, mask, object_type=object_type)
+    all_aces = existing_aces + new_ace
+    return build_security_descriptor(
+        dacl_aces=_split_aces(all_aces),
+        owner_sid=owner_sid,
+        group_sid=group_sid,
+        control=control,
+    )
+
+
+def _split_aces(ace_blob: bytes) -> list[bytes]:
+    out: list[bytes] = []
+    pos = 0
+    while pos + 4 <= len(ace_blob):
+        size = int.from_bytes(ace_blob[pos + 2:pos + 4], "little")
+        if size < 8 or pos + size > len(ace_blob):
+            break
+        out.append(ace_blob[pos:pos + size])
+        pos += size
+    return out
+
+
+def build_owner_descriptor(owner_sid: str, original: bytes = b"") -> bytes:
+    """Build a descriptor that sets the owner while preserving the DACL."""
+    control = 0x8000  # SE_SELF_RELATIVE
+    if original and len(original) >= 20:
+        control = int.from_bytes(original[2:4], "little") | 0x8000
+        offset_dacl = int.from_bytes(original[16:20], "little")
+        offset_group = int.from_bytes(original[8:12], "little")
+        dacl_aces = None
+        if offset_dacl and offset_dacl + 8 <= len(original):
+            ace_count = int.from_bytes(original[offset_dacl + 4:offset_dacl + 8], "little")
+            pos = offset_dacl + 8
+            ace_bytes = b""
+            for _ in range(ace_count):
+                if pos + 4 > len(original):
+                    break
+                size = int.from_bytes(original[pos + 2:pos + 4], "little")
+                if size < 8 or pos + size > len(original):
+                    break
+                ace_bytes += original[pos:pos + size]
+                pos += size
+            dacl_aces = _split_aces(ace_bytes)
+        group_sid = ""
+        if offset_group and offset_group < len(original):
+            size = _sid_length(original[offset_group:])
+            if size:
+                group_sid = sid_to_str(original[offset_group:offset_group + size])
+        return build_security_descriptor(
+            dacl_aces=dacl_aces,
+            owner_sid=owner_sid,
+            group_sid=group_sid,
+            control=control,
+        )
+    return build_security_descriptor(owner_sid=owner_sid, control=0x8000)

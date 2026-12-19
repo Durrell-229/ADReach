@@ -170,6 +170,42 @@ class LDAPSession:
         self.connection.modify(dn, changes)
         return int(self.connection.result.get("result", 1)) == 0
 
+    # --- visibility on the server ------------------------------------------
+    def _domain_functional_level(self, base_dn: str) -> str:
+        """Return the domain's ms-DS-Behavior-Version or an empty string."""
+        try:
+            entries = self.search(
+                "(objectClass=domainDNS)",
+                base=base_dn,
+                attributes=["ms-DS-Behavior-Version"],
+                scope="BASE",
+                size_limit=1,
+            )
+        except Exception:
+            return ""
+        if not entries:
+            return ""
+        raw = getattr(entries[0], "entry_attributes_as_dict", {}).get("ms-DS-Behavior-Version")
+        if raw:
+            value = raw[0] if isinstance(raw, list) else raw
+            return str(value)
+        return ""
+
+    def supported_control_oids(self) -> set[str]:
+        """RootDSE supportedControl OIDs (e.g. 1.2.840.113556.1.4.319 paged)."""
+        try:
+            self.connection.search(
+                search_base="",
+                search_filter="(objectClass=*)",
+                search_scope=self._ldap3.BASE,
+                attributes=["supportedControl"],
+                size_limit=1,
+            )
+            raw = self.connection.entries[0].entry_attributes_as_dict.get("supportedControl") or []
+            return {str(x) for x in raw}
+        except Exception:
+            return set()
+
     def modify(self, dn: str, changes: dict[str, list[Any]]) -> bool:
         """Modify attributes on a DN. All writes pass through the write guard."""
         self._guard_write()
@@ -182,6 +218,30 @@ class LDAPSession:
     def remove_member(self, group_dn: str, member_dn: str) -> bool:
         self._guard_write()
         return self._modify_ok(group_dn, {"member": [(self._ldap3.MODIFY_DELETE, [member_dn])]})
+
+    # --- delegation attributes ---------------------------------------------
+    def set_allowed_to_delegate(self, account_dn: str, target_spn: str) -> bool:
+        """Append an msDS-AllowedToDelegateTo value (constrained delegation)."""
+        self._guard_write()
+        return self._modify_ok(
+            account_dn,
+            {"msDS-AllowedToDelegateTo": [(self._ldap3.MODIFY_ADD, [target_spn])]},
+        )
+
+    def remove_allowed_to_delegate(self, account_dn: str, target_spn: str) -> bool:
+        self._guard_write()
+        return self._modify_ok(
+            account_dn,
+            {"msDS-AllowedToDelegateTo": [(self._ldap3.MODIFY_DELETE, [target_spn])]},
+        )
+
+    def set_rbcd(self, target_dn: str, raw_sd: bytes) -> bool:
+        """Write msDS-AllowedToActOnBehalfOfOtherIdentity on a target object."""
+        self._guard_write()
+        return self._modify_ok(
+            target_dn,
+            {"msDS-AllowedToActOnBehalfOfOtherIdentity": [(self._ldap3.MODIFY_REPLACE, [raw_sd])]},
+        )
 
     def set_password(self, user_dn: str, new_password: str, *, force_change: bool = False) -> bool:
         """Set an account password (not used without explicit confirmation)."""
@@ -203,6 +263,69 @@ class LDAPSession:
         return self._modify_ok(
             account_dn, {"servicePrincipalName": [(self._ldap3.MODIFY_DELETE, [spn])]}
         )
+
+    # --- security descriptor access (WriteOwner / WriteDACL) ----------------
+    def read_attribute(self, dn: str, attribute: str) -> Any:
+        """Read one raw attribute value from a DN (read-only)."""
+        self.connection.search(
+            search_base=dn,
+            search_filter="(objectClass=*)",
+            search_scope=self._ldap3.BASE,
+            attributes=[attribute],
+            size_limit=1,
+        )
+        if not self.connection.entries:
+            return None
+        entry = self.connection.entries[0]
+        raw_map = entry.entry_attributes_as_dict
+        values = raw_map.get(attribute)
+        if values is not None:
+            if isinstance(values, list):
+                return values[0] if values else None
+            return values
+        try:
+            value = entry[attribute].value
+        except Exception:
+            return None
+        if isinstance(value, list):
+            return value[0] if value else None
+        return value
+
+    def read_security_descriptor(self, dn: str) -> bytes | None:
+        """Return the raw nTSecurityDescriptor bytes for a DN."""
+        value = self.read_attribute(dn, "nTSecurityDescriptor")
+        if value is None:
+            return None
+        if isinstance(value, (bytes, bytearray)):
+            return bytes(value)
+        if isinstance(value, dict):
+            # Some ldap3 builds return a parsed wrapper; ask explicitly for the
+            # raw value in that case.
+            try:
+                self.connection.search(
+                    search_base=dn,
+                    search_filter="(objectClass=*)",
+                    search_scope=self._ldap3.BASE,
+                    attributes=["nTSecurityDescriptor"],
+                    size_limit=1,
+                )
+                raw = self.connection.entries[0].entry_attributes_as_dict.get("nTSecurityDescriptor")
+                if raw:
+                    return bytes(raw[0]) if isinstance(raw[0], (bytes, bytearray)) else None
+            except Exception:
+                return None
+        return None
+
+    def write_security_descriptor(self, dn: str, raw_sd: bytes) -> bool:
+        """Replace nTSecurityDescriptor on a DN (authorized WriteDACL/WriteOwner only)."""
+        self._guard_write()
+        return self._modify_ok(
+            dn, {"nTSecurityDescriptor": [(self._ldap3.MODIFY_REPLACE, [raw_sd])]}
+        )
+
+    def write_attribute(self, dn: str, attribute: str, value: Any) -> bool:
+        self._guard_write()
+        return self._modify_ok(dn, {attribute: [(self._ldap3.MODIFY_REPLACE, [value])]})
 
 
 def _escape_filter(value: str) -> str:
