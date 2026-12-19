@@ -36,18 +36,22 @@ def test_parse_generic_all_ace():
 
 
 def test_parse_force_change_password_extended_right():
-    # Object ACE (type 5) with ACE_OBJECT_TYPE_PRESENT and FORCE_CHANGE_PASSWORD GUID.
+    # ACCESS_ALLOWED_OBJECT_ACE (type 5): Mask, Flags (ObjectType present), GUID, SID.
     sid = _sid(21, 1000, 1106)
-    guid = bytes.fromhex("297029700d11d0a76800aa006e0529")  # placeholder shape replaced below
-    # Build the GUID bytes in little-endian form for 00299570-246d-11d0-a768-00aa006e0529.
+    # Little-endian GUID bytes for 00299570-246d-11d0-a768-00aa006e0529.
     guid_le = (
         (0x00299570).to_bytes(4, "little")
         + (0x246D).to_bytes(2, "little")
         + (0x11D0).to_bytes(2, "little")
         + bytes.fromhex("a76800aa006e0529")
     )
-    body = (0x00000100).to_bytes(4, "little") + sid + guid_le
-    ace = bytes([5, 1]) + (4 + len(body)).to_bytes(2, "little") + body
+    body = (
+        (0x00000100).to_bytes(4, "little")
+        + (0x00000001).to_bytes(4, "little")
+        + guid_le
+        + sid
+    )
+    ace = bytes([5, 0]) + (4 + len(body)).to_bytes(2, "little") + body
     aces = parse_security_descriptor(_sd([ace]))
     assert len(aces) == 1
     assert aces[0]["trustee"] == "S-1-5-21-1000-1106"

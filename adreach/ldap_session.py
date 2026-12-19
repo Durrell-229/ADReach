@@ -327,6 +327,27 @@ class LDAPSession:
         self._guard_write()
         return self._modify_ok(dn, {attribute: [(self._ldap3.MODIFY_REPLACE, [value])]})
 
+    def delete_attribute(self, dn: str, attribute: str) -> bool:
+        """Remove all values of an attribute (used to restore RB CD state)."""
+        self._guard_write()
+        return self._modify_ok(dn, {attribute: [(self._ldap3.MODIFY_DELETE, [])]})
+
+    def read_entry(self, dn: str, attributes: list[str]) -> dict[str, Any] | None:
+        """Return raw attribute values for one DN (BASE scope, read-only)."""
+        try:
+            self.connection.search(
+                search_base=dn,
+                search_filter="(objectClass=*)",
+                search_scope=self._ldap3.BASE,
+                attributes=attributes,
+                size_limit=1,
+            )
+        except Exception:
+            return None
+        if not self.connection.entries:
+            return None
+        return dict(self.connection.entries[0].entry_attributes_as_dict)
+
 
 def _escape_filter(value: str) -> str:
     replacements = {"\\": "\\5c", "*": "\\2a", "(": "\\28", ")": "\\29", "\x00": "\\00"}

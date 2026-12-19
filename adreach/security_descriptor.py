@@ -34,12 +34,24 @@ ACCESS_MASK_FLAGS: list[tuple[int, str]] = [
     (0x80000000, "GENERIC_READ"),
 ]
 
+# Extended right GUIDs used by the v0.4 modules.
+DS_REPLICATION_GET_CHANGES = "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"
+DS_REPLICATION_GET_CHANGES_ALL = "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"
+DS_REPLICATION_GET_CHANGES_FILTERED_SET = "89e95b76-444d-4c62-991a-0facbeda640c"
+CERTIFICATE_ENROLLMENT = "0e10c968-78fb-11d2-90d4-00c04f79dc55"
+CERTIFICATE_AUTO_ENROLLMENT = "a05b8cc2-17bc-4802-a710-e7c15ab866a2"
+
 # Extended right GUID -> human label.
 EXTENDED_RIGHTS: dict[str, str] = {
     "00299570-246d-11d0-a768-00aa006e0529": "FORCE_CHANGE_PASSWORD",
     "ab721a53-1e2f-11d0-9819-00aa0040529b": "USER_FORCE_PASSWORD",
     "bf9679c0-0de6-11d0-a285-00aa003049e2": "SELF_MEMBERSHIP",
     "f3a64788-5306-11d1-a9c5-0000f80367c1": "VALIDATED_WRITE",
+    DS_REPLICATION_GET_CHANGES: "DS_REPLICATION_GET_CHANGES",
+    DS_REPLICATION_GET_CHANGES_ALL: "DS_REPLICATION_GET_CHANGES_ALL",
+    DS_REPLICATION_GET_CHANGES_FILTERED_SET: "DS_REPLICATION_GET_CHANGES_FILTERED_SET",
+    CERTIFICATE_ENROLLMENT: "CERTIFICATE_ENROLLMENT",
+    CERTIFICATE_AUTO_ENROLLMENT: "CERTIFICATE_AUTO_ENROLLMENT",
     "00000000-0000-0000-0000-000000000000": "",
 }
 
@@ -181,19 +193,27 @@ def parse_security_descriptor(raw: bytes) -> list[dict[str, Any]]:
             break
         body = raw[pos + 4:pos + ace_size]
         mask = int.from_bytes(body[0:4], "little")
-        sid_len = _sid_length(body[4:])
-        sid = sid_to_str(body[4:4 + sid_len])
-        rest = body[4 + sid_len:]
         object_type = ""
         inherited_type = ""
-        if ace_type in (5, 6, 7, 8, 15, 16) and ace_flags & 0x0001:
-            # Object ACEs carry optional ObjectType and InheritedObjectType GUIDs.
-            idx = 0
-            if len(rest) >= 16:
-                object_type = _guid(rest[idx:idx + 16])
+        if ace_type in (5, 6, 7, 8, 13, 14, 15, 16):
+            # ACCESS_*_OBJECT_ACE: Mask (4), Flags (4), optional ObjectType and
+            # InheritedObjectType GUIDs, then the trustee SID (MS-DTYP 2.4.4).
+            if len(body) < 8:
+                pos += ace_size
+                continue
+            object_flags = int.from_bytes(body[4:8], "little")
+            idx = 8
+            if object_flags & 0x00000001 and len(body) >= idx + 16:
+                object_type = _guid(body[idx:idx + 16])
                 idx += 16
-                if ace_flags & 0x0002 and len(rest) >= idx + 16:
-                    inherited_type = _guid(rest[idx:idx + 16])
+            if object_flags & 0x00000002 and len(body) >= idx + 16:
+                inherited_type = _guid(body[idx:idx + 16])
+                idx += 16
+            sid_len = _sid_length(body[idx:])
+            sid = sid_to_str(body[idx:idx + sid_len]) if sid_len else ""
+        else:
+            sid_len = _sid_length(body[4:])
+            sid = sid_to_str(body[4:4 + sid_len])
         if not sid:
             pos += ace_size
             continue
@@ -203,7 +223,7 @@ def parse_security_descriptor(raw: bytes) -> list[dict[str, Any]]:
                 "trustee": sid,
                 "right": " ".join(rights),
                 "mask": mask,
-                "ace_type": "deny" if ace_type in (0x01, 0x06, 0x0A) or ace_type in (6, 8) else "allow",
+                "ace_type": "deny" if ace_type in (0x01, 0x06, 0x0A, 0x0E) else "allow",
                 "object_type": object_type,
                 "inherited_object_type": inherited_type,
                 "inherited": bool(ace_flags & 0x0010),
@@ -311,9 +331,10 @@ def build_ace(trustee_sid: str, mask: int, *, ace_type: int = 0,
     """Build a single ACE (ACCESS_ALLOWED_ACE or object ACE)."""
     sid_bytes = _encode_sid(trustee_sid)
     if object_type:
+        # ACCESS_ALLOWED_OBJECT_ACE: Mask, Flags (ObjectType present), GUID, SID.
         guid = _encode_guid(object_type)
-        body = mask.to_bytes(4, "little") + sid_bytes + guid
-        ace_header = bytes([5, flags | 0x0001])
+        body = mask.to_bytes(4, "little") + (0x00000001).to_bytes(4, "little") + guid + sid_bytes
+        ace_header = bytes([5, flags])
     else:
         body = mask.to_bytes(4, "little") + sid_bytes
         ace_header = bytes([ace_type, flags])
