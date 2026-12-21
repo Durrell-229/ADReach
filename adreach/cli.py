@@ -35,6 +35,9 @@ def build_parser() -> argparse.ArgumentParser:
     splash_cmd = sub.add_parser("splash", help="Replay the animated startup logo")
     splash_cmd.add_argument("--duration", type=float, default=2.1, help="Animation length in seconds")
 
+    tui_cmd = sub.add_parser("tui", help="Open the interactive terminal UI (ADReach TUI)")
+    tui_cmd.add_argument("--duration", type=float, default=2.1, help="Splash animation length in seconds")
+
     collect = sub.add_parser("collect", help="Collect AD objects over LDAP into a JSON graph")
     collect.add_argument("--server", required=True, help="LDAP URL or host, e.g. ldaps://dc01.corp.local")
     collect.add_argument("--base-dn", required=True, help="Base DN, e.g. DC=corp,DC=local")
@@ -603,6 +606,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "splash":
         if not splash.animate(duration=args.duration):
             splash.print_lockup()
+        return 0
+    if args.command == "tui":
+        from .tui import run_tui
+        animate = (not args.no_anim) and splash.should_animate()
+        return run_tui(animate=animate, duration=args.duration)
+    if args.command is None:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            from .tui import run_tui
+            animate = (not args.no_anim) and splash.should_animate()
+            return run_tui(animate=animate)
+        parser.print_help()
         return 0
     if not args.no_anim:
         splash.animate()

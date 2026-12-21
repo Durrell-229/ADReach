@@ -72,18 +72,43 @@ adreach paths --input examples/sample-domain.json --from alice --format human
 
 Sortie attendue : `alice` → `Helpdesk` → `Backup Admin`, puis chemin de deux sauts vers `Domain Admins`.
 
-## Animation de démarrage
+## TUI (terminal interactif)
 
-Quand `adreach` est lancé dans un terminal interactif (TTY), une animation
-d'ouverture se joue dans le buffer alternatif : un cube filaire (six cadres
-carrés) s'assemble au centre de l'écran, tourne, puis se contracte vers un
-verrouillage compact centré (icône cube, wordmark `ADReach`, tagline et
-version). Rendu en braille Unicode avec couleurs 24 bits (repli 256 couleurs).
+`adreach` lancé sans commande dans un TTY ouvre une interface Textual complète
+sur fond sombre néon (teal `#2ef2d0`, azur, indigo, magenta) : barre latérale
+des outils, formulaire généré depuis le parser argparse, console de sortie
+colorée et barre de raccourcis.
 
 ```bash
-adreach                    # animation puis aide
+adreach                    # TUI avec animation d'ouverture
+adreach tui                # idem, explicite
+adreach tui --no-anim      # TUI sans animation
+adreach --no-anim          # TUI sans animation
+```
+
+- Outils disponibles : Collecter, Chemins, Export, Exploit, Roast, RBCD, ADCS,
+  Coerce, DCSync — chaque champ est construit depuis `cli.build_parser()`
+  (types, choix, booléens, champs requis, `--password` masqué).
+- `Ctrl+R` (ou ▶ Exécuter) lance la commande dans un thread et affiche
+  stdout/stderr dans la console ; les erreurs sont capturées sans quitter la TUI.
+- `F1` Accueil · `F2` rejouer l'animation · `Ctrl+L` effacer la console ·
+  `Ctrl+Q` quitter.
+- La TUI exige un TTY (stdin/stdout) ; hors TTY, `adreach tui` renvoie une
+  erreur et `adreach` sans argument affiche l'aide CLI.
+
+## Animation de démarrage
+
+Une animation d'ouverture se joue dans le buffer alternatif (ou dans la TUI à
+l'entrée) : un cube filaire (six cadres carrés) s'assemble au centre de
+l'écran, tourne, puis se contracte vers un verrouillage compact centré (icône
+cube, wordmark `ADReach`, tagline et version). Rendu en braille Unicode avec
+couleurs 24 bits (repli 256 couleurs).
+
+```bash
+adreach                    # TUI + animation
 adreach splash             # rejouer l'animation seule
 adreach splash --duration 1.2
+adreach paths ...          # CLI classique : animation puis sortie
 adreach --no-anim ...      # désactiver (ou ADREACH_NO_ANIM=1)
 ```
 
@@ -109,6 +134,7 @@ adreach/
 │   ├── coerce.py              # coercition MS-RPRN / MS-EFSRPC / MS-DFSNM
 │   ├── dcsync.py              # audit des droits DCSync + plan secretsdump
 │   ├── splash.py              # animation d'ouverture (cube braille → lockup centré)
+│   ├── tui.py                 # interface Textual néon (formulaires + console)
 │   └── cli.py                 # interface CLI
 ├── examples/
 │   └── sample-domain.json
@@ -118,6 +144,8 @@ adreach/
     ├── test_lab_integration.py
     ├── test_security_descriptor.py
     ├── test_security_descriptor_build.py
+    ├── test_splash.py
+    ├── test_tui.py
     └── test_v04.py
 ```
 

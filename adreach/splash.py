@@ -178,7 +178,7 @@ def lockup_layout(cols: int, rows: int) -> dict:
     use_icon = rows >= 15 and cols >= 44
     banner = BANNER_LINES if cols >= BANNER_WIDTH + 2 else ["A D R e a c h"]
     tagline = _fit_tagline(cols)
-    icon_rows = 7 if use_icon else 0
+    icon_rows = 6 if use_icon else 0
     gap_icon = 1 if use_icon else 0
     gap_tag = 1 if tagline else 0
     total = icon_rows + gap_icon + len(banner) + gap_tag + (1 if tagline else 0)
@@ -199,7 +199,7 @@ def lockup_layout(cols: int, rows: int) -> dict:
     }
 
 
-def _small_icon_scale(rows: int, centre_y: float, icon_rows: int = 7) -> float:
+def _small_icon_scale(rows: int, centre_y: float, icon_rows: int = 6) -> float:
     """Scale so the final icon fits inside its icon_rows slot."""
     pitch, yaw, roll = _final_rotation()
     # unit-scale bounding height of the visible faces at the final angle
@@ -230,7 +230,7 @@ def _frame_state(cols: int, rows: int, progress: float) -> dict:
     """Map progress 0..1 to geometry, camera and text reveal state."""
     layout = lockup_layout(cols, rows)
     sw, sh = cols * 2, rows * 4
-    s_full = min(sw, sh) * 0.19
+    s_full = min(sw, sh) * 0.13
     centre_full = sh / 2.0
     final_pitch, final_yaw, final_roll = _final_rotation()
     p_split, p_hold, p_shrink = 0.40, 0.60, 0.86
@@ -345,7 +345,7 @@ def render_frame(cols: int, rows: int, progress: float, *,
     buf_g = [0.0] * (sw * sh)
     buf_b = [0.0] * (sw * sh)
 
-    s_full = min(sw, sh) * 0.19
+    s_full = min(sw, sh) * 0.13
     cull_back = state["scale"] <= s_full * 0.58
     projected = _project_points(
         cols, rows, state["centre_y"], state["scale"], state["offset"],

@@ -65,7 +65,7 @@ def test_final_lockup_uses_braille_icon_on_tall_terminal():
     assert any(0x2800 <= ord(ch) <= 0x28FF for ch in plain)
     layout = splash.lockup_layout(80, 24)
     assert layout["use_icon"] is True
-    assert layout["icon_rows"] == 7
+    assert layout["icon_rows"] == 6
     assert layout["banner_top"] > 0
     assert layout["tagline"]
 
