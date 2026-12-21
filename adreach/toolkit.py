@@ -142,7 +142,12 @@ class ToolStatus:
 
 
 def _venv_bin() -> Path:
-    return Path(sys.executable).resolve().parent
+    # sys.executable may be a symlink into the base interpreter; sys.prefix
+    # keeps the actual environment root (the venv when running from one).
+    candidate = Path(sys.prefix) / ("Scripts" if os.name == "nt" else "bin")
+    if candidate.is_dir():
+        return candidate
+    return Path(sys.executable).parent
 
 
 def _locate(binaries: tuple[str, ...]) -> tuple[str | None, str | None]:
