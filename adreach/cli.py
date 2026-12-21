@@ -9,20 +9,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, splash
 from .collector import LDAPCollector
-from .exploit import ExploitExecutor, ExploitPlanner
+from .exploit import ExploitExecutor, ExploitPlanner, SafetyError
 from .graph import ADGraph
 from .ldap_session import LDAPSession
 from .report import format_human, format_json, format_markdown, find_paths
 
-BANNER = r"""
-    _   ___  ____                 _     
-   / \ / _ \|  _ \ _ __ ___  __ _| |__  
-  / _ \ | | | |_) | '__/ _ \/ _` | '_ \ 
- / ___ \ |_| |  _ <| | |  __/ (_| | | | |
-/_/   \_\___/|_| \_\_|  \___|\__,_|_| |_|
-"""
+BANNER = splash.BANNER
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -31,7 +25,15 @@ def build_parser() -> argparse.ArgumentParser:
         description="ADReach — Active Directory path-of-least-privilege auditor (read-only)",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument(
+        "--no-anim",
+        action="store_true",
+        help="Skip the startup animation (also: ADREACH_NO_ANIM=1)",
+    )
+    sub = parser.add_subparsers(dest="command", required=False)
+
+    splash_cmd = sub.add_parser("splash", help="Replay the animated startup logo")
+    splash_cmd.add_argument("--duration", type=float, default=2.1, help="Animation length in seconds")
 
     collect = sub.add_parser("collect", help="Collect AD objects over LDAP into a JSON graph")
     collect.add_argument("--server", required=True, help="LDAP URL or host, e.g. ldaps://dc01.corp.local")
@@ -168,7 +170,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _load_graph(path: str) -> ADGraph:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    src = Path(path)
+    if not src.is_file():
+        raise SafetyError(
+            f"input graph not found: {path} (run 'collect' first, or use examples/sample-domain.json)"
+        )
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SafetyError(f"invalid JSON in {path}: {exc}") from exc
     objects = data.get("objects", data if isinstance(data, list) else [])
     return ADGraph(objects)
 
@@ -179,7 +189,20 @@ def _collect(args: argparse.Namespace) -> int:
         print("error: password required via --password or ADREACH_PASSWORD", file=sys.stderr)
         return 2
     collector = LDAPCollector(args.server, args.base_dn, args.username, password)
-    data = collector.collect()
+    try:
+        data = collector.collect()
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        if type(exc).__module__.startswith("ldap3"):
+            print(
+                f"error: LDAP connection failed for {args.server}: {exc} "
+                "(check hostname, DNS and port 389/636)",
+                file=sys.stderr,
+            )
+            return 2
+        raise
     out = Path(args.output)
     out.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"Collected {len(data['objects'])} objects → {out}")
@@ -560,8 +583,12 @@ def _dcsync(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    raw = list(sys.argv[1:] if argv is None else argv)
+    no_anim = "--no-anim" in raw
+    raw = [token for token in raw if token != "--no-anim"]
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw)
+    args.no_anim = bool(no_anim or getattr(args, "no_anim", False))
     dispatch = {
         "collect": _collect,
         "paths": _paths,
@@ -573,12 +600,16 @@ def main(argv: list[str] | None = None) -> int:
         "coerce": _coerce,
         "dcsync": _dcsync,
     }
+    if args.command == "splash":
+        if not splash.animate(duration=args.duration):
+            splash.print_lockup()
+        return 0
+    if not args.no_anim:
+        splash.animate()
     handler = dispatch.get(args.command)
     if handler is None:
         parser.print_help()
-        return 1
-    from .exploit import SafetyError
-
+        return 0
     try:
         return handler(args)
     except SafetyError as exc:

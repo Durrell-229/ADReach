@@ -8,12 +8,14 @@ version = "0.4.0"
 description = "ADReach — Active Directory / LDAP path-of-least-privilege auditor"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Adegbola N. Léonard Durrell", email = "leoadg229@gmail.com" }]
 keywords = ["active-directory", "ldap", "red-team", "audit", "bloodhound"]
 dependencies = [
   "ldap3>=2.9.1",
   "pyyaml>=6.0",
+  "impacket>=0.12.0",
 ]
 
 [project.optional-dependencies]

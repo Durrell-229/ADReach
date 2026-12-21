@@ -72,6 +72,24 @@ adreach paths --input examples/sample-domain.json --from alice --format human
 
 Sortie attendue : `alice` → `Helpdesk` → `Backup Admin`, puis chemin de deux sauts vers `Domain Admins`.
 
+## Animation de démarrage
+
+Quand `adreach` est lancé dans un terminal interactif (TTY), une animation
+d'ouverture se joue dans le buffer alternatif : un cube filaire (six cadres
+carrés) s'assemble au centre de l'écran, tourne, puis se contracte vers un
+verrouillage compact centré (icône cube, wordmark `ADReach`, tagline et
+version). Rendu en braille Unicode avec couleurs 24 bits (repli 256 couleurs).
+
+```bash
+adreach                    # animation puis aide
+adreach splash             # rejouer l'animation seule
+adreach splash --duration 1.2
+adreach --no-anim ...      # désactiver (ou ADREACH_NO_ANIM=1)
+```
+
+L'animation est automatiquement ignorée si la sortie n'est pas un TTY
+(pipe, redirection, CI) ou si `TERM=dumb`.
+
 ## Architecture
 
 ```
@@ -90,6 +108,7 @@ adreach/
 │   ├── adcs.py                # énumération ADCS et audit ESC1–ESC8
 │   ├── coerce.py              # coercition MS-RPRN / MS-EFSRPC / MS-DFSNM
 │   ├── dcsync.py              # audit des droits DCSync + plan secretsdump
+│   ├── splash.py              # animation d'ouverture (cube braille → lockup centré)
 │   └── cli.py                 # interface CLI
 ├── examples/
 │   └── sample-domain.json
