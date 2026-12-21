@@ -28,11 +28,15 @@ from textual.widgets import Button, Input, RichLog, Select, Static, Switch
 from . import __version__, splash
 from . import cli as cli_module
 
-_ORDER = ("collect", "paths", "export", "exploit", "roast", "rbcd", "adcs", "coerce", "dcsync")
+_ORDER = (
+    "collect", "paths", "import", "export", "exploit", "roast", "rbcd", "adcs",
+    "coerce", "dcsync", "ctf", "tools",
+)
 
 _META = {
     "collect": ("Collecter", "◈", "Collecte LDAP de l'annuaire vers un graphe JSON."),
     "paths": ("Chemins", "↗", "Chemins d'escalade accessibles depuis un compte."),
+    "import": ("Import BH", "▤", "Importer un export BloodHound (ZIP / dossier / JSON) dans ADReach."),
     "export": ("Export", "⇩", "Export du graphe au format BloodHound."),
     "exploit": ("Exploit", "⚡", "Plan et exécution encadrée d'un chemin (dry-run par défaut)."),
     "roast": ("Roast", "✦", "Kerberoast, AS-REP roast et kerberoast ciblé."),
@@ -40,6 +44,8 @@ _META = {
     "adcs": ("ADCS", "▣", "Énumération des CA/templates et audit ESC1–ESC8."),
     "coerce": ("Coerce", "◎", "Coercition d'un hôte (MS-RPRN / EFSRPC / DFSNM)."),
     "dcsync": ("DCSync", "❖", "Audit des droits DCSync et plan secretsdump."),
+    "ctf": ("Plan CTF", "⌖", "Plan de commandes CTF : BloodHound, Impacket, Responder, Certipy, Hashcat…"),
+    "tools": ("Outils", "⚙", "Détection de la boîte à outils AD/CTF installée sur la machine."),
 }
 
 

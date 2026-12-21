@@ -5,6 +5,9 @@ import asyncio
 from pathlib import Path
 
 import pytest
+
+pytest.importorskip("textual", reason="Textual is required for the TUI tests")
+
 from textual.widgets import Input, RichLog, Select, Switch
 
 from adreach import splash
@@ -25,9 +28,26 @@ def test_specs_cover_cli_commands_without_internal_ones():
     assert set(specs) == {
         "collect", "paths", "export", "exploit", "roast",
         "rbcd", "adcs", "coerce", "dcsync",
+        "tools", "ctf", "import",
     }
     assert all(spec.handler for spec in specs.values())
     assert all(spec.fields for spec in specs.values())
+
+
+def test_specs_include_unified_ctf_tools():
+    by_name = {f.dest: f for f in command_specs()["ctf"].fields}
+    assert by_name["target"].required is True
+    assert by_name["domain"].required is True
+    assert by_name["username"].required is True
+    assert by_name["mode"].kind == "choice"
+    assert by_name["mode"].choices == ("recon", "full")
+    assert by_name["password"].kind == "secret"
+    imp = {f.dest: f for f in command_specs()["import"].fields}
+    assert imp["input"].required is True
+    assert imp["output"].default == "adreach-data.json"
+
+    order = __import__("adreach.tui", fromlist=["_ORDER"])._ORDER
+    assert list(order) == list(command_specs()) or set(order) == set(command_specs())
 
 
 def test_specs_preserve_field_kinds():
@@ -150,6 +170,29 @@ def test_tui_splash_plays_then_reveals_main_screen():
             assert isinstance(app.screen, SplashScreen)
             await pilot.pause(2.2)
             assert isinstance(app.screen, TuiScreen)
+
+    asyncio.run(scenario())
+
+
+def test_tui_tools_command_runs_in_console():
+    async def scenario():
+        app = AdReachApp(animate=False)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause(0.2)
+            screen = app.screen
+            await screen._select_command("tools")
+            await pilot.pause(0.1)
+            assert screen.current == "tools"
+            assert isinstance(screen.query_one("#f-format"), Select)
+            screen.run_selected()
+            for _ in range(100):
+                await pilot.pause(0.05)
+                if screen.last_run is not None:
+                    break
+            assert screen.last_run is not None
+            assert screen.last_run[0] == "tools"
+            assert screen.last_run[1] == "OK"
+            assert "ADReach toolkit" in screen.last_run[2]
 
     asyncio.run(scenario())
 

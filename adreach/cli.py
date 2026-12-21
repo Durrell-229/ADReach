@@ -169,19 +169,67 @@ def build_parser() -> argparse.ArgumentParser:
     dcsync.add_argument("--format", "-f", choices=["human", "json"], default="human")
     dcsync.add_argument("--output", "-o", default=None)
 
+    tools = sub.add_parser("tools", help="Detect the AD / CTF toolchain available on this host")
+    tools.add_argument("--format", "-f", choices=["human", "json"], default="human")
+    tools.add_argument("--output", "-o", default=None)
+
+    ctf = sub.add_parser("ctf", help="Generate a ready-to-run AD CTF plan (recon → attack)")
+    ctf.add_argument("--target", required=True, help="Target host/IP")
+    ctf.add_argument("--domain", required=True, help="AD domain, e.g. corp.local")
+    ctf.add_argument("--username", required=True, help="Initial / bind account")
+    ctf.add_argument("--password", default=None, help="Password (or ADREACH_PASSWORD env)")
+    ctf.add_argument("--hash", default=None, help="NTLM hash for pass-the-hash (user:hash or :hash)")
+    ctf.add_argument("--dc", default=None, help="DC host/IP (default: same as --target)")
+    ctf.add_argument("--base-dn", default=None, help="Base DN (default: derived from --domain)")
+    ctf.add_argument("--mode", choices=["recon", "full"], default="recon",
+                     help="recon: enumeration plans; full: add attack chains")
+    ctf.add_argument("--users-file", default="users.txt", help="User wordlist for kerbrute")
+    ctf.add_argument("--wordlist", default="rockyou.txt", help="Wordlist for hashcat")
+    ctf.add_argument("--listener", default="", help="Attacker IP for coercion/relay")
+    ctf.add_argument("--interface", default="tun0", help="Attacker interface (Responder)")
+    ctf.add_argument("--format", "-f", choices=["human", "json"], default="human")
+    ctf.add_argument("--output", "-o", default=None)
+
+    imp = sub.add_parser("import", help="Import BloodHound data (bloodhound.py, SharpHound) into ADReach")
+    imp.add_argument("--input", "-i", required=True, help="BloodHound .zip, folder or .json file")
+    imp.add_argument("--output", "-o", default="adreach-data.json", help="Output ADReach graph JSON")
+    imp.add_argument("--base-dn", default=None, help="Override base DN")
+    imp.add_argument("--domain", default=None, help="Override domain name")
+    imp.add_argument("--format", "-f", choices=["human", "json"], default="human")
+
     return parser
 
 
 def _load_graph(path: str) -> ADGraph:
     src = Path(path)
-    if not src.is_file():
+    if not src.exists():
         raise SafetyError(
             f"input graph not found: {path} (run 'collect' first, or use examples/sample-domain.json)"
         )
+    if src.is_dir() or src.suffix.lower() == ".zip":
+        from .bh_import import import_bloodhound
+
+        try:
+            return ADGraph(import_bloodhound(src).get("objects", []))
+        except (ValueError, json.JSONDecodeError, OSError) as exc:
+            raise SafetyError(f"invalid BloodHound input in {path}: {exc}") from exc
     try:
         data = json.loads(src.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise SafetyError(f"invalid JSON in {path}: {exc}") from exc
+    is_bloodhound = (
+        isinstance(data, list)
+        and bool(data)
+        and isinstance(data[0], dict)
+        and ("ObjectIdentifier" in data[0] or "Properties" in data[0])
+    ) or (isinstance(data, dict) and isinstance(data.get("data"), list))
+    if is_bloodhound:
+        from .bh_import import import_bloodhound
+
+        try:
+            data = import_bloodhound(src)
+        except (ValueError, json.JSONDecodeError, OSError) as exc:
+            raise SafetyError(f"invalid BloodHound input in {path}: {exc}") from exc
     objects = data.get("objects", data if isinstance(data, list) else [])
     return ADGraph(objects)
 
@@ -357,6 +405,48 @@ def _emit(rendered: str, output: str | None) -> None:
         print(f"Wrote report → {output}")
     else:
         print(rendered)
+
+
+def _tools(args: argparse.Namespace) -> int:
+    from . import toolkit
+
+    statuses = toolkit.detect_tools()
+    rendered = (
+        toolkit.format_tools_json(statuses)
+        if args.format == "json"
+        else toolkit.format_tools_human(statuses)
+    )
+    _emit(rendered, args.output)
+    return 0
+
+
+def _ctf(args: argparse.Namespace) -> int:
+    from . import toolkit
+
+    ctx = toolkit.parse_plan_args(args)
+    plan = toolkit.build_ctf_plan(ctx)
+    rendered = plan.to_json() if args.format == "json" else toolkit.format_plan_human(plan)
+    _emit(rendered, args.output)
+    return 0
+
+
+def _import(args: argparse.Namespace) -> int:
+    from .bh_import import import_bloodhound, summarize
+
+    try:
+        data = import_bloodhound(args.input, base_dn=args.base_dn, domain=args.domain)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    out = Path(args.output)
+    out.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    summary = summarize(data)
+    if args.format == "json":
+        print(json.dumps({"output": str(out), **summary}, indent=2, ensure_ascii=False))
+    else:
+        kinds = " · ".join(f"{count} {kind}" for kind, count in sorted(summary["kinds"].items()))
+        print(f"Imported {summary['total']} objects ({kinds}) from {args.input} → {out}")
+    return 0
 
 
 def _roast(args: argparse.Namespace) -> int:
@@ -602,6 +692,9 @@ def main(argv: list[str] | None = None) -> int:
         "adcs": _adcs,
         "coerce": _coerce,
         "dcsync": _dcsync,
+        "tools": _tools,
+        "ctf": _ctf,
+        "import": _import,
     }
     if args.command == "splash":
         if not splash.animate(duration=args.duration):

@@ -62,6 +62,36 @@ adreach paths --input corp-data.json --from alice --to "Domain Admins" --max-dep
 adreach export --input corp-data.json --output corp-bloodhound.json
 ```
 
+### Boîte à outils CTF unifiée (BloodHound, Impacket, NetExec…)
+
+ADReach détecte la boîte à outils AD installée, ingère les exports BloodHound
+et génère un plan de commandes prêt à copier (recon → chaîne d'attaque), avec
+les alternatives natives ADReach.
+
+```bash
+adreach tools                                  # outils détectés (PATH + venv)
+adreach tools --format json -o tools.json
+adreach import -i corp.zip -o corp-data.json   # ZIP, dossier ou JSON BloodHound.py / SharpHound
+adreach paths --input corp.zip --from alice    # .zip BloodHound accepté directement
+adreach ctf --target 10.10.10.10 --domain corp.local --username alice --mode recon
+adreach ctf --target 10.10.10.10 --domain corp.local --username alice --mode full \
+  --listener 10.10.14.5 --interface tun0
+```
+
+- `import` mappe utilisateurs, groupes, ordinateurs, OUs, domaines, GPO,
+  ACEs (`GenericAll`, `WriteDacl`, `WriteOwner`, `GenericWrite`,
+  `ForceChangePassword`, `GenericRead`), délégations et memberships vers le
+  modèle ADReach ; les droits BloodHound non couverts sont conservés dans
+  `extra.bloodhound_aces` au lieu d'être mal étiquetés.
+- `ctf --mode recon` : Nmap, NetExec SMB/LDAP/WinRM, rpcclient, ldapsearch,
+  bloodhound-python, import BloodHound, collecte native, kerbrute, chemins.
+  `--mode full` ajoute Kerberoast/AS-REP, ADCS, Hashcat (13100/18200),
+  Responder, ntlmrelayx, coercition, WinRM, DCSync/secretsdump et
+  psexec/wmiexec.
+- Sans `--password`, les commandes affichent `"$ADREACH_PASSWORD"` ; avec
+  `--hash`, Pass-the-Hash (`-H` / `-hashes`). Les alternatives natives
+  (`adreach roast`, `adcs`, `dcsync`) sont listées à côté des outils externes.
+
 ## Démo hors ligne
 
 Un domaine d'exemple est fourni dans `examples/sample-domain.json` :
@@ -86,9 +116,10 @@ adreach tui --no-anim      # TUI sans animation
 adreach --no-anim          # TUI sans animation
 ```
 
-- Outils disponibles : Collecter, Chemins, Export, Exploit, Roast, RBCD, ADCS,
-  Coerce, DCSync — chaque champ est construit depuis `cli.build_parser()`
-  (types, choix, booléens, champs requis, `--password` masqué).
+- Outils disponibles : Collecter, Chemins, Import BH, Export, Exploit, Roast,
+  RBCD, ADCS, Coerce, DCSync, Plan CTF, Outils — chaque champ est construit
+  depuis `cli.build_parser()` (types, choix, booléens, champs requis,
+  `--password` masqué).
 - `Ctrl+R` (ou ▶ Exécuter) lance la commande dans un thread et affiche
   stdout/stderr dans la console ; les erreurs sont capturées sans quitter la TUI.
 - `F1` Accueil · `F2` rejouer l'animation · `Ctrl+L` effacer la console ·
@@ -133,6 +164,8 @@ adreach/
 │   ├── adcs.py                # énumération ADCS et audit ESC1–ESC8
 │   ├── coerce.py              # coercition MS-RPRN / MS-EFSRPC / MS-DFSNM
 │   ├── dcsync.py              # audit des droits DCSync + plan secretsdump
+│   ├── bh_import.py           # import BloodHound (ZIP / dossier / JSON) → modèle ADReach
+│   ├── toolkit.py             # détection des outils AD/CTF + plan CTF (recon → attaque)
 │   ├── splash.py              # animation d'ouverture (cube braille → lockup centré)
 │   ├── tui.py                 # interface Textual néon (formulaires + console)
 │   └── cli.py                 # interface CLI
@@ -145,6 +178,7 @@ adreach/
     ├── test_security_descriptor.py
     ├── test_security_descriptor_build.py
     ├── test_splash.py
+    ├── test_toolkit.py
     ├── test_tui.py
     └── test_v04.py
 ```
